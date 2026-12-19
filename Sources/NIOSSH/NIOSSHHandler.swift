@@ -68,6 +68,11 @@ public final class NIOSSHHandler {
 
     private var pendingGlobalRequestResponses: CircularBuffer<PendingGlobalRequestResponse?>
 
+    /// The username that the server accepted for this connection, once user authentication has succeeded.
+    ///
+    /// This is only ever set on a server.
+    public var username: String? { self.stateMachine.username }
+
     /// Construct a new ``NIOSSHHandler``.
     ///
     /// - parameters:

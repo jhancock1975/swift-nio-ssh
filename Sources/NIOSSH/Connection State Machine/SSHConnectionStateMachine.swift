@@ -12,6 +12,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+import NIOConcurrencyHelpers
 import NIOCore
 
 struct SSHConnectionStateMachine {
@@ -101,7 +102,8 @@ struct SSHConnectionStateMachine {
 
         mutating func processInboundMessage(
             allocator: ByteBufferAllocator,
-            loop: EventLoop
+            loop: EventLoop,
+            authenticatedUsername: NIOLockedValueBox<String?>
         ) throws -> StateMachineInboundProcessResult? {
             switch self {
             case .idle:
@@ -329,7 +331,7 @@ struct SSHConnectionStateMachine {
                     case .userAuthRequest(let message):
                         let result = try state.receiveUserAuthRequest(message)
                         self = .userAuthentication(state)
-                        return result
+                        return result.recordingUsername(message.username, in: authenticatedUsername)
 
                     case .userAuthSuccess:
                         let result = try state.receiveUserAuthSuccess()
@@ -772,6 +774,14 @@ struct SSHConnectionStateMachine {
     /// The state of this state machine.
     private var state: State
 
+    /// The username that authentication succeeded for, once the server has accepted a user.
+    private let authenticatedUsername = NIOLockedValueBox<String?>(nil)
+
+    /// The authenticated username, if there was one.
+    var username: String? {
+        self.authenticatedUsername.withLockedValue { $0 }
+    }
+
     init(
         role: SSHConnectionRole,
         protectionSchemes: [NIOSSHTransportProtection.Type] = Constants.bundledTransportProtectionSchemes
@@ -798,7 +808,11 @@ struct SSHConnectionStateMachine {
         allocator: ByteBufferAllocator,
         loop: EventLoop
     ) throws -> StateMachineInboundProcessResult? {
-        try self.state.processInboundMessage(allocator: allocator, loop: loop)
+        try self.state.processInboundMessage(
+            allocator: allocator,
+            loop: loop,
+            authenticatedUsername: self.authenticatedUsername
+        )
     }
 
     mutating func processOutboundMessage(
@@ -1212,6 +1226,42 @@ extension SSHConnectionStateMachine {
             case success(SSHMessage.RequestSuccessMessage)
             case failure
         }
+    }
+}
+
+extension SSHConnectionStateMachine.StateMachineInboundProcessResult {
+    /// Remembers `username` as the authenticated user if this result turns out to accept the user.
+    fileprivate func recordingUsername(
+        _ username: String,
+        in box: NIOLockedValueBox<String?>
+    ) -> SSHConnectionStateMachine.StateMachineInboundProcessResult {
+        switch self {
+        case .possibleFutureMessage(let future):
+            return .possibleFutureMessage(
+                future.map { messages in
+                    if let messages, messages.contains(where: { $0.isUserAuthSuccess }) {
+                        box.withLockedValue { $0 = username }
+                    }
+                    return messages
+                }
+            )
+        case .emitMessage(let messages):
+            if messages.contains(where: { $0.isUserAuthSuccess }) {
+                box.withLockedValue { $0 = username }
+            }
+            return self
+        case .forwardToMultiplexer, .globalRequestResponse, .globalRequest, .disconnect, .noMessage, .event:
+            return self
+        }
+    }
+}
+
+extension SSHMessage {
+    fileprivate var isUserAuthSuccess: Bool {
+        if case .userAuthSuccess = self {
+            return true
+        }
+        return false
     }
 }
 
