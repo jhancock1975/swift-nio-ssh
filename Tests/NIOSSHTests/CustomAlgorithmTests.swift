@@ -525,7 +525,10 @@ final class CustomAlgorithmTests: XCTestCase {
 
         let message = client.createKeyExchangeMessage()
         XCTAssertEqual(message.keyExchangeAlgorithms.last, "xorkex")
-        XCTAssertEqual(message.keyExchangeAlgorithms.first, "ecdh-sha2-nistp384")
+        XCTAssertEqual(
+            message.keyExchangeAlgorithms.first,
+            SSHKeyExchangeStateMachine.bundledKeyExchangeImplementations.first?.keyExchangeAlgorithmNames.first
+        )
     }
 
     // MARK: Keys and signatures

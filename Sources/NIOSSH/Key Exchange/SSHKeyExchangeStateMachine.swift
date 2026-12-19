@@ -548,7 +548,7 @@ struct SSHKeyExchangeStateMachine {
     private func exchangerForAlgorithm(_ algorithm: Substring) throws -> NIOSSHKeyExchangeAlgorithmProtocol {
         for implementation in self.role.keyExchangeAlgorithms {
             if implementation.keyExchangeAlgorithmNames.contains(algorithm) {
-                return implementation.init(
+                return try implementation.init(
                     ourRole: self.role,
                     previousSessionIdentifier: self.previousSessionIdentifier
                 )
@@ -598,12 +598,27 @@ struct SSHKeyExchangeStateMachine {
 
 extension SSHKeyExchangeStateMachine {
     /// The key exchange algorithms built into NIOSSH, in order of preference.
-    static let bundledKeyExchangeImplementations: [NIOSSHKeyExchangeAlgorithmProtocol.Type] = [
-        EllipticCurveKeyExchange<P384.KeyAgreement.PrivateKey>.self,
-        EllipticCurveKeyExchange<P256.KeyAgreement.PrivateKey>.self,
-        EllipticCurveKeyExchange<P521.KeyAgreement.PrivateKey>.self,
-        EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>.self,
-    ]
+    ///
+    /// `mlkem768x25519-sha256` comes first, where the platform has ML-KEM, so that a peer that supports it is
+    /// preferred over the classical methods. Built-ins always precede any custom algorithm a client adds after them.
+    static let bundledKeyExchangeImplementations: [NIOSSHKeyExchangeAlgorithmProtocol.Type] = {
+        let classical: [NIOSSHKeyExchangeAlgorithmProtocol.Type] = [
+            EllipticCurveKeyExchange<P384.KeyAgreement.PrivateKey>.self,
+            EllipticCurveKeyExchange<P256.KeyAgreement.PrivateKey>.self,
+            EllipticCurveKeyExchange<P521.KeyAgreement.PrivateKey>.self,
+            EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>.self,
+        ]
+        // Same check as MLKEM768X25519KeyExchange.swift (see the comment there)
+        #if !canImport(CryptoKit) || compiler(>=6.2)
+        if #available(macOS 26.0, iOS 26.0, watchOS 26.0, tvOS 26.0, macCatalyst 26.0, visionOS 26.0, *) {
+            return [MLKEM768X25519KeyExchange.self] + classical
+        } else {
+            return classical
+        }
+        #else
+        return classical
+        #endif
+    }()
 
     /// The host key algorithms built into NIOSSH, in order of preference.
     static let bundledServerHostKeyAlgorithms: [Substring] = [
