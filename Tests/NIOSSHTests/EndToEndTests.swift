@@ -91,6 +91,9 @@ class BackToBackEmbeddedChannel {
         if let maximumPacketSize = harness.clientMaximumPacketSize {
             clientConfiguration.maximumPacketSize = maximumPacketSize
         }
+        if let keyExchangeAlgorithms = harness.clientKeyExchangeAlgorithms {
+            clientConfiguration.keyExchangeAlgorithms = keyExchangeAlgorithms
+        }
 
         var serverConfiguration = SSHServerConfiguration(
             hostKeys: harness.serverHostKeys,
@@ -101,6 +104,9 @@ class BackToBackEmbeddedChannel {
         )
         if let maximumPacketSize = harness.serverMaximumPacketSize {
             serverConfiguration.maximumPacketSize = maximumPacketSize
+        }
+        if let keyExchangeAlgorithms = harness.serverKeyExchangeAlgorithms {
+            serverConfiguration.keyExchangeAlgorithms = keyExchangeAlgorithms
         }
 
         let clientHandler = NIOSSHHandler(
@@ -167,6 +173,10 @@ struct TestHarness {
 
     var serverTransportProtectionSchemes: [NIOSSHTransportProtection.Type] =
         Constants.bundledTransportProtectionSchemes
+
+    var clientKeyExchangeAlgorithms: [NIOSSHKeyExchangeAlgorithmProtocol.Type]?
+
+    var serverKeyExchangeAlgorithms: [NIOSSHKeyExchangeAlgorithmProtocol.Type]?
 
     var clientMaximumPacketSize: Int?
 
