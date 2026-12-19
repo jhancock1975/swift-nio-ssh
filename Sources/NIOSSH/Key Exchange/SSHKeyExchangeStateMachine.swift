@@ -85,6 +85,19 @@ struct SSHKeyExchangeStateMachine {
         case complete(result: KeyExchangeResult)
     }
 
+    /// The key exchange algorithm that was negotiated, once keys have been derived with it and until the exchange is
+    /// finished. It is `nil` before that, and again after the last `newKeys`.
+    var algorithmWithKeysExchanged: String? {
+        switch self.state {
+        case .keysExchanged(_, _, let negotiated), .newKeysReceived(_, _, let negotiated),
+            .newKeysSent(_, _, let negotiated):
+            return String(negotiated.negotiatedKeyExchangeAlgorithm)
+        case .idle, .keyExchangeSent, .keyExchangeReceived, .awaitingKeyExchangeInitInvalidGuess,
+            .awaitingKeyExchangeInit, .keyExchangeInitReceived, .keyExchangeInitSent, .complete:
+            return nil
+        }
+    }
+
     private let allocator: ByteBufferAllocator
     private let loop: EventLoop
     private let role: SSHConnectionRole

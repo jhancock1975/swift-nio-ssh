@@ -73,6 +73,13 @@ public final class NIOSSHHandler {
     /// This is only ever set on a server.
     public var username: String? { self.stateMachine.username }
 
+    /// The key exchange algorithm that was most recently negotiated on this connection, such as
+    /// `mlkem768x25519-sha256` or `curve25519-sha256`.
+    ///
+    /// This is `nil` until the first key exchange has produced keys, and it changes when a rekey negotiates a
+    /// different algorithm.
+    public var negotiatedKeyExchangeAlgorithm: String? { self.stateMachine.negotiatedKeyExchangeAlgorithm }
+
     /// Construct a new ``NIOSSHHandler``.
     ///
     /// - parameters:

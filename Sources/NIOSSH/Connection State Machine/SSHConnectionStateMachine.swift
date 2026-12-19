@@ -782,6 +782,43 @@ struct SSHConnectionStateMachine {
         self.authenticatedUsername.withLockedValue { $0 }
     }
 
+    /// The key exchange algorithm most recently negotiated on this connection.
+    private let negotiatedKeyExchange = NIOLockedValueBox<String?>(nil)
+
+    /// The key exchange algorithm most recently negotiated on this connection, if any.
+    var negotiatedKeyExchangeAlgorithm: String? {
+        self.negotiatedKeyExchange.withLockedValue { $0 }
+    }
+
+    /// Notes the algorithm of a key exchange that has just produced keys. The key exchange state machine goes away
+    /// once the exchange is over, so this has to look while it is still there.
+    private func recordNegotiatedKeyExchangeAlgorithm() {
+        let algorithm: String?
+        switch self.state {
+        case .keyExchange(let state):
+            algorithm = state.keyExchangeStateMachine.algorithmWithKeysExchanged
+        case .sentNewKeys(let state):
+            algorithm = state.keyExchangeStateMachine.algorithmWithKeysExchanged
+        case .receivedNewKeys(let state):
+            algorithm = state.keyExchangeStateMachine.algorithmWithKeysExchanged
+        case .receivedKexInitWhenActive(let state):
+            algorithm = state.keyExchangeStateMachine.algorithmWithKeysExchanged
+        case .sentKexInitWhenActive(let state):
+            algorithm = state.keyExchangeStateMachine.algorithmWithKeysExchanged
+        case .rekeying(let state):
+            algorithm = state.keyExchangeStateMachine.algorithmWithKeysExchanged
+        case .rekeyingSentNewKeysState(let state):
+            algorithm = state.keyExchangeStateMachine.algorithmWithKeysExchanged
+        case .rekeyingReceivedNewKeysState(let state):
+            algorithm = state.keyExchangeStateMachine.algorithmWithKeysExchanged
+        case .idle, .sentVersion, .userAuthentication, .active, .receivedDisconnect, .sentDisconnect:
+            algorithm = nil
+        }
+        if let algorithm {
+            self.negotiatedKeyExchange.withLockedValue { $0 = algorithm }
+        }
+    }
+
     init(
         role: SSHConnectionRole,
         protectionSchemes: [NIOSSHTransportProtection.Type] = Constants.bundledTransportProtectionSchemes
@@ -808,7 +845,8 @@ struct SSHConnectionStateMachine {
         allocator: ByteBufferAllocator,
         loop: EventLoop
     ) throws -> StateMachineInboundProcessResult? {
-        try self.state.processInboundMessage(
+        defer { self.recordNegotiatedKeyExchangeAlgorithm() }
+        return try self.state.processInboundMessage(
             allocator: allocator,
             loop: loop,
             authenticatedUsername: self.authenticatedUsername
@@ -821,6 +859,7 @@ struct SSHConnectionStateMachine {
         allocator: ByteBufferAllocator,
         loop: EventLoop
     ) throws {
+        defer { self.recordNegotiatedKeyExchangeAlgorithm() }
         switch self.state {
         case .idle(var state):
             switch message {
