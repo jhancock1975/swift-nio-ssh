@@ -40,25 +40,25 @@ struct SSHKeyExchangeStateMachine {
         ///
         /// We store the message we sent for later.
         case keyExchangeReceived(
-            exchange: EllipticCurveKeyExchangeProtocol,
+            exchange: NIOSSHKeyExchangeAlgorithmProtocol,
             negotiated: NegotiationResult,
             expectingGuess: Bool
         )
 
         /// The peer has guessed what key exchange init packet is coming, and guessed wrong. We need to wait for them to send that packet.
         case awaitingKeyExchangeInitInvalidGuess(
-            exchange: EllipticCurveKeyExchangeProtocol,
+            exchange: NIOSSHKeyExchangeAlgorithmProtocol,
             negotiated: NegotiationResult
         )
 
         /// Both sides have sent their initial key exchange message but we have not begun actually performing a key exchange.
-        case awaitingKeyExchangeInit(exchange: EllipticCurveKeyExchangeProtocol, negotiated: NegotiationResult)
+        case awaitingKeyExchangeInit(exchange: NIOSSHKeyExchangeAlgorithmProtocol, negotiated: NegotiationResult)
 
         /// We've received the key exchange init, but not sent our reply yet.
         case keyExchangeInitReceived(result: KeyExchangeResult, negotiated: NegotiationResult)
 
         /// We've sent our keyExchangeInit, but not received the keyExchangeReply.
-        case keyExchangeInitSent(exchange: EllipticCurveKeyExchangeProtocol, negotiated: NegotiationResult)
+        case keyExchangeInitSent(exchange: NIOSSHKeyExchangeAlgorithmProtocol, negotiated: NegotiationResult)
 
         /// The keys have been exchanged.
         case keysExchanged(
@@ -129,7 +129,7 @@ struct SSHKeyExchangeStateMachine {
 
         return .init(
             cookie: rng.randomCookie(allocator: self.allocator),
-            keyExchangeAlgorithms: Self.supportedKeyExchangeAlgorithms,
+            keyExchangeAlgorithms: self.role.keyExchangeAlgorithmNames,
             serverHostKeyAlgorithms: self.supportedHostKeyAlgorithms,
             encryptionAlgorithmsClientToServer: encryptionAlgorithms,
             encryptionAlgorithmsServerToClient: encryptionAlgorithms,
@@ -156,7 +156,7 @@ struct SSHKeyExchangeStateMachine {
 
                 // Ok, we need to send the key exchange message.
                 let message = SSHMessage.keyExchangeInit(
-                    exchanger.initiateKeyExchangeClientSide(allocator: self.allocator)
+                    .init(publicKey: exchanger.initiateKeyExchangeClientSide(allocator: self.allocator))
                 )
                 self.state = .awaitingKeyExchangeInit(exchange: exchanger, negotiated: negotiated)
                 return SSHMultiMessage(message)
@@ -195,7 +195,9 @@ struct SSHKeyExchangeStateMachine {
             case .client:
                 result = SSHMultiMessage(
                     .keyExchange(ourMessage),
-                    SSHMessage.keyExchangeInit(exchanger.initiateKeyExchangeClientSide(allocator: self.allocator))
+                    SSHMessage.keyExchangeInit(
+                        .init(publicKey: exchanger.initiateKeyExchangeClientSide(allocator: self.allocator))
+                    )
                 )
             case .server:
                 result = SSHMultiMessage(.keyExchange(ourMessage))
@@ -253,14 +255,16 @@ struct SSHKeyExchangeStateMachine {
                 throw SSHKeyExchangeError.unexpectedMessage
             case .server(let configuration):
                 let (result, reply) = try exchanger.completeKeyExchangeServerSide(
-                    clientKeyExchangeMessage: message,
+                    clientKeyExchangeMessage: message.publicKey,
                     serverHostKey: negotiated.negotiatedHostKey(configuration.hostKeys),
                     initialExchangeBytes: &self.initialExchangeBytes,
                     allocator: self.allocator,
                     expectedKeySizes: negotiated.negotiatedProtection.keySizes
                 )
 
-                let message = SSHMessage.keyExchangeReply(reply)
+                let message = SSHMessage.keyExchangeReply(
+                    .init(hostKey: reply.hostKey, publicKey: reply.publicKey, signature: reply.signature)
+                )
                 self.state = .keyExchangeInitReceived(result: result, negotiated: negotiated)
                 return SSHMultiMessage(message, .newKeys)
             }
@@ -297,7 +301,11 @@ struct SSHKeyExchangeStateMachine {
                 }
 
                 let result = try exchanger.receiveServerKeyExchangePayload(
-                    serverKeyExchangeMessage: message,
+                    serverKeyExchangeMessage: NIOSSHKeyExchangeServerReply(
+                        hostKey: message.hostKey,
+                        publicKey: message.publicKey,
+                        signature: message.signature
+                    ),
                     initialExchangeBytes: &self.initialExchangeBytes,
                     allocator: self.allocator,
                     expectedKeySizes: negotiated.negotiatedProtection.keySizes
@@ -451,13 +459,13 @@ struct SSHKeyExchangeStateMachine {
 
         switch self.role {
         case .client:
-            clientAlgorithms = Self.supportedKeyExchangeAlgorithms
+            clientAlgorithms = self.role.keyExchangeAlgorithmNames
             serverAlgorithms = peerKeyExchangeAlgorithms
             clientHostKeyAlgorithms = self.supportedHostKeyAlgorithms
             serverHostKeyAlgorithms = peerHostKeyAlgorithms
         case .server:
             clientAlgorithms = peerKeyExchangeAlgorithms
-            serverAlgorithms = Self.supportedKeyExchangeAlgorithms
+            serverAlgorithms = self.role.keyExchangeAlgorithmNames
             clientHostKeyAlgorithms = peerHostKeyAlgorithms
             serverHostKeyAlgorithms = self.supportedHostKeyAlgorithms
         }
@@ -536,8 +544,8 @@ struct SSHKeyExchangeStateMachine {
         }
     }
 
-    private func exchangerForAlgorithm(_ algorithm: Substring) throws -> EllipticCurveKeyExchangeProtocol {
-        for implementation in Self.supportedKeyExchangeImplementations {
+    private func exchangerForAlgorithm(_ algorithm: Substring) throws -> NIOSSHKeyExchangeAlgorithmProtocol {
+        for implementation in self.role.keyExchangeAlgorithms {
             if implementation.keyExchangeAlgorithmNames.contains(algorithm) {
                 return implementation.init(
                     ourRole: self.role,
@@ -553,7 +561,7 @@ struct SSHKeyExchangeStateMachine {
     private func expectingIncorrectGuess(_ kexMessage: SSHMessage.KeyExchangeMessage) -> Bool {
         // A guess is wrong if the key exchange algorithm and/or the host key algorithm differ from our preference.
         kexMessage.firstKexPacketFollows
-            && (kexMessage.keyExchangeAlgorithms.first != Self.supportedKeyExchangeAlgorithms.first
+            && (kexMessage.keyExchangeAlgorithms.first != self.role.keyExchangeAlgorithmNames.first
                 || kexMessage.serverHostKeyAlgorithms.first != self.supportedHostKeyAlgorithms.first)
     }
 
@@ -588,22 +596,24 @@ struct SSHKeyExchangeStateMachine {
 }
 
 extension SSHKeyExchangeStateMachine {
-    // For now this is a static list.
-    static let supportedKeyExchangeImplementations: [EllipticCurveKeyExchangeProtocol.Type] = [
+    /// The key exchange algorithms built into NIOSSH, in order of preference.
+    static let bundledKeyExchangeImplementations: [NIOSSHKeyExchangeAlgorithmProtocol.Type] = [
         EllipticCurveKeyExchange<P384.KeyAgreement.PrivateKey>.self,
         EllipticCurveKeyExchange<P256.KeyAgreement.PrivateKey>.self,
         EllipticCurveKeyExchange<P521.KeyAgreement.PrivateKey>.self,
         EllipticCurveKeyExchange<Curve25519.KeyAgreement.PrivateKey>.self,
     ]
 
-    static let supportedKeyExchangeAlgorithms: [Substring] = supportedKeyExchangeImplementations.flatMap {
-        $0.keyExchangeAlgorithmNames
-    }
-
-    /// All known host key algorithms.
-    static let supportedServerHostKeyAlgorithms: [Substring] = [
+    /// The host key algorithms built into NIOSSH, in order of preference.
+    static let bundledServerHostKeyAlgorithms: [Substring] = [
         "ssh-ed25519", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp521",
     ]
+
+    /// All known host key algorithms: the built-in ones, followed by any registered with ``NIOSSHAlgorithms``.
+    static var supportedServerHostKeyAlgorithms: [Substring] {
+        self.bundledServerHostKeyAlgorithms
+            + NIOSSHPublicKey.customPublicKeyAlgorithms.map { Substring($0.publicKeyPrefix) }
+    }
 }
 
 extension SSHKeyExchangeStateMachine {

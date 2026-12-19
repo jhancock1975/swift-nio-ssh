@@ -363,6 +363,8 @@ extension NIOSSHCertifiedPublicKey {
             return Self.p521KeyPrefix
         case .certified:
             preconditionFailure("base key cannot be certified")
+        case .custom:
+            preconditionFailure("base key cannot be a custom key")
         }
     }
 
@@ -476,6 +478,9 @@ extension NIOSSHCertifiedPublicKey {
                 if case .certified = newValue.backingKey {
                     preconditionFailure("Certificate may not use certified key as public key")
                 }
+                if case .custom = newValue.backingKey {
+                    preconditionFailure("Certificate may not use a custom key as public key")
+                }
             }
         }
 
@@ -516,6 +521,9 @@ extension NIOSSHCertifiedPublicKey {
             }
             if case .certified = signatureKey.backingKey {
                 throw NIOSSHError.invalidCertificate(diagnostics: "Certificate may not be signed by certified key")
+            }
+            if case .custom = key.backingKey {
+                throw NIOSSHError.invalidCertificate(diagnostics: "Certificate may not use a custom key as public key")
             }
 
             self.nonce = nonce

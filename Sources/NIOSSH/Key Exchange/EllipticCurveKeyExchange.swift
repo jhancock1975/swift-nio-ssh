@@ -22,37 +22,66 @@ import FoundationEssentials
 import Foundation
 #endif
 
+/// The server's reply to a client's key exchange initialization message.
+public struct NIOSSHKeyExchangeServerReply: Sendable {
+    public var hostKey: NIOSSHPublicKey
+    public var publicKey: ByteBuffer
+    public var signature: NIOSSHSignature
+
+    public init(hostKey: NIOSSHPublicKey, publicKey: ByteBuffer, signature: NIOSSHSignature) {
+        self.hostKey = hostKey
+        self.publicKey = publicKey
+        self.signature = signature
+    }
+}
+
 /// This protocol defines a container used by the key exchange state machine to manage key exchange.
 /// This type erases the specific key exchanger.
-protocol EllipticCurveKeyExchangeProtocol: _NIOSSHSendableMetatype {
+///
+/// Conforming types can be supplied through ``SSHClientConfiguration/keyExchangeAlgorithms`` and
+/// ``SSHServerConfiguration/keyExchangeAlgorithms``. The exchange runs over the two-message flow that
+/// SSH uses for Diffie-Hellman and elliptic curve key exchange: the client sends one message, and the server replies
+/// with its host key, a value of its own and a signature over the exchange hash.
+public protocol NIOSSHKeyExchangeAlgorithmProtocol: _NIOSSHSendableMetatype {
+    /// The message number of the client's key exchange message. Currently every algorithm is exchanged using
+    /// message numbers 30 and 31 (as for Diffie-Hellman and elliptic curve exchanges); these are not yet consulted.
+    static var keyExchangeInitMessageId: UInt8 { get }
+
+    /// The message number of the server's reply. See ``keyExchangeInitMessageId``.
+    static var keyExchangeReplyMessageId: UInt8 { get }
+
     init(ourRole: SSHConnectionRole, previousSessionIdentifier: ByteBuffer?)
 
-    func initiateKeyExchangeClientSide(allocator: ByteBufferAllocator) -> SSHMessage.KeyExchangeECDHInitMessage
+    func initiateKeyExchangeClientSide(allocator: ByteBufferAllocator) -> ByteBuffer
 
     mutating func completeKeyExchangeServerSide(
-        clientKeyExchangeMessage message: SSHMessage.KeyExchangeECDHInitMessage,
+        clientKeyExchangeMessage message: ByteBuffer,
         serverHostKey: NIOSSHPrivateKey,
         initialExchangeBytes: inout ByteBuffer,
         allocator: ByteBufferAllocator,
         expectedKeySizes: ExpectedKeySizes
-    ) throws -> (KeyExchangeResult, SSHMessage.KeyExchangeECDHReplyMessage)
+    ) throws -> (KeyExchangeResult, NIOSSHKeyExchangeServerReply)
 
     mutating func receiveServerKeyExchangePayload(
-        serverKeyExchangeMessage message: SSHMessage.KeyExchangeECDHReplyMessage,
+        serverKeyExchangeMessage: NIOSSHKeyExchangeServerReply,
         initialExchangeBytes: inout ByteBuffer,
         allocator: ByteBufferAllocator,
         expectedKeySizes: ExpectedKeySizes
     ) throws -> KeyExchangeResult
 
+    /// The names this algorithm is negotiated under on the wire.
     static var keyExchangeAlgorithmNames: [Substring] { get }
 }
 
-struct EllipticCurveKeyExchange<PrivateKey: ECDHCompatiblePrivateKey>: EllipticCurveKeyExchangeProtocol {
+struct EllipticCurveKeyExchange<PrivateKey: ECDHCompatiblePrivateKey>: NIOSSHKeyExchangeAlgorithmProtocol {
     private var previousSessionIdentifier: ByteBuffer?
     private var ourKey: PrivateKey
     private var theirKey: PrivateKey.PublicKey?
     private var ourRole: SSHConnectionRole
     private var sharedSecret: SharedSecret?
+
+    static var keyExchangeInitMessageId: UInt8 { 30 }
+    static var keyExchangeReplyMessageId: UInt8 { 31 }
 
     init(ourRole: SSHConnectionRole, previousSessionIdentifier: ByteBuffer?) {
         self.ourRole = ourRole
@@ -69,14 +98,14 @@ extension EllipticCurveKeyExchange {
     /// Initiates key exchange by producing an SSH message.
     ///
     /// For now, we just return the ByteBuffer containing the SSH string.
-    func initiateKeyExchangeClientSide(allocator: ByteBufferAllocator) -> SSHMessage.KeyExchangeECDHInitMessage {
+    func initiateKeyExchangeClientSide(allocator: ByteBufferAllocator) -> ByteBuffer {
         precondition(self.ourRole.isClient, "Only clients may initiate the client side key exchange!")
 
         // The largest key we're likely to end up with here is 256 bytes.
         var buffer = allocator.buffer(capacity: 256)
         self.ourKey.publicKey.write(to: &buffer)
 
-        return .init(publicKey: buffer)
+        return buffer
     }
 
     /// Handles receiving the client key exchange payload on the server side.
@@ -88,17 +117,17 @@ extension EllipticCurveKeyExchange {
     ///     - allocator: A `ByteBufferAllocator` suitable for this connection.
     ///     - expectedKeySizes: The sizes of the keys we need to generate.
     mutating func completeKeyExchangeServerSide(
-        clientKeyExchangeMessage message: SSHMessage.KeyExchangeECDHInitMessage,
+        clientKeyExchangeMessage message: ByteBuffer,
         serverHostKey: NIOSSHPrivateKey,
         initialExchangeBytes: inout ByteBuffer,
         allocator: ByteBufferAllocator,
         expectedKeySizes: ExpectedKeySizes
-    ) throws -> (KeyExchangeResult, SSHMessage.KeyExchangeECDHReplyMessage) {
+    ) throws -> (KeyExchangeResult, NIOSSHKeyExchangeServerReply) {
         precondition(self.ourRole.isServer, "Only servers may receive a client key exchange packet!")
 
         // With that, we have enough to finalize the key exchange.
         let kexResult = try self.finalizeKeyExchange(
-            theirKeyBytes: message.publicKey,
+            theirKeyBytes: message,
             initialExchangeBytes: &initialExchangeBytes,
             serverHostKey: serverHostKey.publicKey,
             allocator: allocator,
@@ -114,7 +143,7 @@ extension EllipticCurveKeyExchange {
         self.ourKey.publicKey.write(to: &publicKeyBytes)
 
         // Now we have all we need.
-        let responseMessage = SSHMessage.KeyExchangeECDHReplyMessage(
+        let responseMessage = NIOSSHKeyExchangeServerReply(
             hostKey: serverHostKey.publicKey,
             publicKey: publicKeyBytes,
             signature: exchangeHashSignature
@@ -133,7 +162,7 @@ extension EllipticCurveKeyExchange {
     ///     - allocator: A `ByteBufferAllocator` suitable for this connection.
     ///     - expectedKeySizes: The sizes of the keys we need to generate.
     mutating func receiveServerKeyExchangePayload(
-        serverKeyExchangeMessage message: SSHMessage.KeyExchangeECDHReplyMessage,
+        serverKeyExchangeMessage message: NIOSSHKeyExchangeServerReply,
         initialExchangeBytes: inout ByteBuffer,
         allocator: ByteBufferAllocator,
         expectedKeySizes: ExpectedKeySizes
