@@ -22,7 +22,7 @@ import NIOCore
 ///
 /// This type is entirely opaque to the user: all it can do is be serialized.
 public struct NIOSSHEncryptablePayload: Sendable {
-    fileprivate var message: SSHMessage
+    internal var message: SSHMessage
 
     internal init(message: SSHMessage) {
         self.message = message

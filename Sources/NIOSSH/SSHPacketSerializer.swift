@@ -50,15 +50,11 @@ struct SSHPacketSerializer {
             buffer.writeSSHPacket(message: message, lengthEncrypted: true, blockSize: 8)
             self.sequenceNumber &+= 1
         case .encrypted(let protection):
-            let index = buffer.readerIndex
-            buffer.moveReaderIndex(to: buffer.writerIndex)
-            buffer.writeSSHPacket(
-                message: message,
-                lengthEncrypted: protection.lengthEncrypted,
-                blockSize: protection.cipherBlockSize
+            try protection.encryptPacket(
+                NIOSSHEncryptablePayload(message: message),
+                to: &buffer,
+                sequenceNumber: self.sequenceNumber
             )
-            try protection.encryptPacket(&buffer, sequenceNumber: self.sequenceNumber)
-            buffer.moveReaderIndex(to: index)
             self.sequenceNumber &+= 1
         }
     }

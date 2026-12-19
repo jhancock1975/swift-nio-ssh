@@ -68,7 +68,35 @@ public protocol NIOSSHTransportProtection: AnyObject {
     /// when padding size is calculated.
     var lengthEncrypted: Bool { get }
 
+    /// The names of the MAC algorithms this transport protection scheme supports, as negotiated on the wire, in order of
+    /// preference. Empty if this scheme does not care about the MAC field because it is an @openssh.org style AEAD construction.
+    ///
+    /// A scheme that supports several MACs can implement this instead of ``macName``. The chosen MAC is handed to
+    /// ``init(initialKeys:mac:)`` and ``keySizes(forMac:)``.
+    static var macNames: [String] { get }
+
+    /// The key sizes required for this protection scheme when it is used with `mac`, which is `nil` if ``macNames`` is empty.
+    ///
+    /// Implement this instead of ``keySizes`` if the key sizes depend on the MAC.
+    static func keySizes(forMac mac: String?) throws -> ExpectedKeySizes
+
+    /// Create a new instance of this transport protection scheme with the given keys, using the given MAC.
+    ///
+    /// `mac` is the negotiated MAC, one of ``macNames``, or `nil` if ``macNames`` is empty.
+    init(initialKeys: NIOSSHSessionKeys, mac: String?) throws
+
+    /// Encrypt an entire outbound packet, including the framing: this is responsible for writing the packet length, padding
+    /// and MAC.
+    ///
+    /// The packet is serialized with ``Foundation/ByteBuffer/writeEncryptablePayload(_:)``.
+    ///
+    /// The default implementation frames the packet according to ``lengthEncrypted`` and ``cipherBlockSize`` and calls
+    /// ``encryptPacket(_:sequenceNumber:)``, which suits schemes that only need to encrypt a framed packet in place.
+    func encryptPacket(_ packet: NIOSSHEncryptablePayload, to outboundBuffer: inout ByteBuffer, sequenceNumber: UInt32) throws
+
     /// Create a new instance of this transport protection scheme with the given keys.
+    ///
+    /// A scheme with several MACs implements ``init(initialKeys:mac:)`` instead.
     init(initialKeys: NIOSSHSessionKeys) throws
 
     /// A rekey has occurred and the encryption keys need to be changed.
@@ -98,6 +126,67 @@ public protocol NIOSSHTransportProtection: AnyObject {
 
     /// Encrypt an entire outbound packet
     func encryptPacket(_ destination: inout ByteBuffer, sequenceNumber: UInt32) throws
+}
+
+// A scheme provides either the requirements above that take a MAC and a payload, or the single-MAC ones that
+// frame the packet for it. The library only calls the former, so each pair has a default that forwards to the other.
+// A scheme that provides neither of a pair will recurse, so it must provide one.
+extension NIOSSHTransportProtection {
+    public static var macNames: [String] {
+        self.macName.map { [$0] } ?? []
+    }
+
+    public static var macName: String? {
+        self.macNames.first
+    }
+
+    public static func keySizes(forMac mac: String?) throws -> ExpectedKeySizes {
+        self.keySizes
+    }
+
+    public static var keySizes: ExpectedKeySizes {
+        guard let keySizes = try? self.keySizes(forMac: self.macNames.first) else {
+            preconditionFailure("\(self) must implement keySizes(forMac:) and be given a valid MAC name")
+        }
+        return keySizes
+    }
+
+    public init(initialKeys: NIOSSHSessionKeys, mac: String?) throws {
+        try self.init(initialKeys: initialKeys)
+    }
+
+    public init(initialKeys: NIOSSHSessionKeys) throws {
+        try self.init(initialKeys: initialKeys, mac: Self.macNames.first)
+    }
+
+    /// Defaults to `true`, as it is for every scheme that does not leave the packet length in the clear.
+    public var lengthEncrypted: Bool {
+        true
+    }
+
+    public func encryptPacket(
+        _ packet: NIOSSHEncryptablePayload,
+        to outboundBuffer: inout ByteBuffer,
+        sequenceNumber: UInt32
+    ) throws {
+        let index = outboundBuffer.readerIndex
+        outboundBuffer.moveReaderIndex(to: outboundBuffer.writerIndex)
+        outboundBuffer.writeSSHPacket(
+            message: packet.message,
+            lengthEncrypted: self.lengthEncrypted,
+            blockSize: self.cipherBlockSize
+        )
+        try self.encryptPacket(&outboundBuffer, sequenceNumber: sequenceNumber)
+        outboundBuffer.moveReaderIndex(to: index)
+    }
+
+    /// A scheme that frames its own packets, through ``encryptPacket(_:to:sequenceNumber:)``, does not use this.
+    public func encryptPacket(_ destination: inout ByteBuffer, sequenceNumber: UInt32) throws {
+        throw NIOSSHError.protocolViolation(
+            protocolName: "transport protection \(Self.cipherName)",
+            violation: "does not implement encryptPacket(_:sequenceNumber:)"
+        )
+    }
 }
 
 extension NIOSSHTransportProtection {

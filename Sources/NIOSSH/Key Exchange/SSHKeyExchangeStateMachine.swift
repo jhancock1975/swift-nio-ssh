@@ -259,7 +259,7 @@ struct SSHKeyExchangeStateMachine {
                     serverHostKey: negotiated.negotiatedHostKey(configuration.hostKeys),
                     initialExchangeBytes: &self.initialExchangeBytes,
                     allocator: self.allocator,
-                    expectedKeySizes: negotiated.negotiatedProtection.keySizes
+                    expectedKeySizes: try negotiated.expectedKeySizes
                 )
 
                 let message = SSHMessage.keyExchangeReply(
@@ -308,7 +308,7 @@ struct SSHKeyExchangeStateMachine {
                     ),
                     initialExchangeBytes: &self.initialExchangeBytes,
                     allocator: self.allocator,
-                    expectedKeySizes: negotiated.negotiatedProtection.keySizes
+                    expectedKeySizes: try negotiated.expectedKeySizes
                 )
 
                 self.state = .keysExchanged(
@@ -409,7 +409,7 @@ struct SSHKeyExchangeStateMachine {
         // Ok, now we need to find the right transport protection scheme. This can technically fail.
         guard
             let scheme = self.protectionSchemes.first(where: {
-                $0.cipherName == clientEncryption && ($0.macName == nil || $0.macName! == clientMAC)
+                $0.cipherName == clientEncryption && ($0.macNames.isEmpty || $0.macNames.contains(String(clientMAC)))
             })
         else {
             throw NIOSSHError.keyExchangeNegotiationFailure
@@ -419,6 +419,7 @@ struct SSHKeyExchangeStateMachine {
         return NegotiationResult(
             negotiatedKeyExchangeAlgorithm: keyExchange,
             negotiatedHostKeyAlgorithm: hostKey,
+            negotiatedMacAlgorithm: clientMAC,
             negotiatedProtection: scheme
         )
     }
@@ -582,7 +583,7 @@ struct SSHKeyExchangeStateMachine {
 
     /// The MAC algorithms supported by this peer, in order of preference.
     private var supportedMacAlgorithms: [Substring] {
-        let schemes = self.protectionSchemes.compactMap { $0.macName.map { Substring($0) } }
+        let schemes = self.protectionSchemes.flatMap { $0.macNames.map { Substring($0) } }
 
         // We do a weird thing here: if there are no MAC schemes, we lie and put one in. This is
         // because some schemes (such as AES-GCM in OpenSSH mode) ignore the MAC negotiation.
@@ -622,13 +623,31 @@ extension SSHKeyExchangeStateMachine {
 
         var negotiatedHostKeyAlgorithm: Substring
 
+        /// The MAC that was negotiated. This is only meaningful to the protection if it has any MACs of its own.
+        var negotiatedMacAlgorithm: Substring?
+
         var negotiatedProtection: NIOSSHTransportProtection.Type
+
+        /// The MAC to hand to the protection, which is `nil` for protections that do not negotiate one.
+        private var macForProtection: String? {
+            guard !self.negotiatedProtection.macNames.isEmpty else {
+                return nil
+            }
+            return self.negotiatedMacAlgorithm.map { String($0) }
+        }
+
+        /// The key sizes the negotiated protection needs.
+        var expectedKeySizes: ExpectedKeySizes {
+            get throws {
+                try self.negotiatedProtection.keySizes(forMac: self.macForProtection)
+            }
+        }
 
         /// Creates the negotiated transport protection, rejecting it if the packet parser cannot support
         /// it. Callers must do this before changing state, so that a rejected scheme leaves the key
         /// exchange unchanged.
         func makeProtection(initialKeys: NIOSSHSessionKeys) throws -> NIOSSHTransportProtection {
-            let protection = try self.negotiatedProtection.init(initialKeys: initialKeys)
+            let protection = try self.negotiatedProtection.init(initialKeys: initialKeys, mac: self.macForProtection)
             _ = try protection.validatedMACLength()
             return protection
         }
