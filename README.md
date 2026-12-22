@@ -1,3 +1,44 @@
+# SwiftNIO SSH, Pockterm's fork
+
+Apple's [swift-nio-ssh](https://github.com/apple/swift-nio-ssh) 0.15.5 plus the
+pieces [Pockterm](https://github.com/jhancock1975/pockterm), a free SSH client
+for iPhone and iPad, needs on top. Apache 2.0, like the original.
+
+**What this fork adds**
+
+- **Post-quantum key exchange**, `mlkem768x25519-sha256` (ML-KEM-768 + X25519),
+  the default in OpenSSH 10. Offered first where the platform has ML-KEM: iOS
+  and macOS 26 and later, or swift-crypto's own implementation elsewhere.
+- **Pluggable algorithms.** Register your own key exchange, key, signature and
+  transport protection types through `NIOSSHAlgorithms`, for servers that only
+  speak something the built-in list leaves out.
+- **Several MACs per cipher**, negotiated with the server.
+- **What was negotiated:** `NIOSSHHandler.negotiatedKeyExchangeAlgorithm`, kept
+  up to date on every rekey, and the authenticated username.
+
+About 1,300 lines of tests cover these.
+
+**Use it**
+
+```swift
+.package(url: "https://github.com/jhancock1975/swift-nio-ssh.git", exact: "0.15.5-pockterm.2")
+```
+
+The work is on the `pockterm` branch. `main` follows Apple's.
+
+**Credit.** The key exchange is adapted from
+[apple/swift-nio-ssh#235](https://github.com/apple/swift-nio-ssh/pull/235) by
+[@Wellz26](https://github.com/Wellz26), which is under review upstream. If you
+want it in Apple's package, that is the pull request to follow. The pluggable
+API follows the design of
+[Joannis Orlandos's fork](https://github.com/Joannis/swift-nio-ssh), so that
+Citadel works on Apple's current release.
+
+Questions and bugs: [Pockterm's issues](https://github.com/jhancock1975/pockterm/issues).
+Apple's README follows.
+
+---
+
 # SwiftNIO SSH
 
 This project contains SSH support using [SwiftNIO](https://github.com/apple/swift-nio).
